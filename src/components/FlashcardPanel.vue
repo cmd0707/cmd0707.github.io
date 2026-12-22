@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RotateCcw, Eye, ChevronRight, Check, Shuffle, BookOpen, CircleHelp, Trophy, ArrowLeft, Bookmark } from 'lucide-vue-next'
-import { subjects } from '../data/knowledge'
-import type { KnowledgePoint, SubjectId } from '../data/knowledge'
+import { subjects } from '../data'
+import type { KnowledgePoint, SubjectId } from '../data/types'
 import { useLearning } from '../composables/useLearning'
 
 type SessionMode = '今日复习' | '随机刷卡' | '错题巩固'
@@ -160,11 +160,14 @@ function rate(rating: Rating) {
               <div class="flashcard-question"><p class="eyebrow">回忆之后，核对答案</p><h3>{{ current.title }}</h3></div>
               <div class="flashcard-answer">
                 <h4>核心原理</h4>
-                <p v-for="paragraph in current.content" :key="paragraph">{{ paragraph }}</p>
+                <p>{{ current.summary }}</p>
+                <p v-for="paragraph in current.principles" :key="paragraph">{{ paragraph }}</p>
+                <h4>高频考点要点</h4>
+                <ul class="answer-key-points"><li v-for="item in current.keyPoints" :key="item">{{ item }}</li></ul>
                 <div class="answer-pitfalls"><h4>别踩这些坑</h4><p v-for="pitfall in current.pitfalls" :key="pitfall">{{ pitfall }}</p></div>
                 <div v-if="current.code" class="answer-code">
-                  <h4>代码示例<span v-if="current.language"> · {{ current.language }}</span></h4>
-                  <pre class="code-block" @click.stop><code>{{ current.code }}</code></pre>
+                  <h4>代码示例<span> · {{ current.code.language }}</span></h4>
+                  <pre class="code-block" @click.stop><code>{{ current.code.content }}</code></pre>
                 </div>
                 <button type="button" class="text-button" @click.stop="emit('detail', current)">查看完整知识点<ChevronRight :size="15" /></button>
               </div>

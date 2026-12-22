@@ -1,6 +1,6 @@
 import { computed, ref, watch } from 'vue'
-import { knowledgePoints, subjects } from '../data/knowledge'
-import type { SubjectId } from '../data/knowledge'
+import { allKnowledge, subjects } from '../data'
+import type { SubjectId } from '../data/types'
 
 export type LearningStatus = 'new' | 'learning' | 'mastered'
 export type ReviewRating = 'forgot' | 'uncertain' | 'mastered'
@@ -35,12 +35,13 @@ const defaultProgress = (): PointProgress => ({ status: 'new', mistake: false, n
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && localDate(new Date(`${value}T12:00:00`)) === value
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+const knowledgeIds = new Set(allKnowledge.map(point => point.id))
 
 function validateData(value: unknown): LearningData {
   if (!isRecord(value) || value.version !== 1 || !isRecord(value.points) || !isRecord(value.activity)) throw new Error('备份格式不正确，请选择本站导出的 JSON 文件。')
   const result = emptyData()
   for (const [id, point] of Object.entries(value.points)) {
-    if (!knowledgePoints.some(p => p.id === id)) continue
+    if (!knowledgeIds.has(id)) continue
     if (!isRecord(point) || !['new', 'learning', 'mastered'].includes(String(point.status)) || typeof point.mistake !== 'boolean' || typeof point.note !== 'string' || point.note.length > 20000 || !(point.nextReview === '' || isDate(point.nextReview)) || !isCount(point.reviewCount)) throw new Error('备份中的知识点数据不完整，未导入任何数据。')
     const mistakeNote = point.mistakeNote === undefined ? '' : point.mistakeNote
     if (typeof mistakeNote !== 'string' || mistakeNote.length > 20000) throw new Error('备份中的错因备注不正确，未导入任何数据。')
@@ -103,17 +104,19 @@ function review(id: string, rating: ReviewRating) {
   point.reviewCount++
   recordActivity().reviews++
 }
-const duePoints = computed(() => knowledgePoints.filter(p => {
+const duePoints = computed(() => allKnowledge.filter(p => {
   const progress = getProgress(p.id)
   return !progress.nextReview || progress.nextReview <= today.value
 }))
-const mastered = computed(() => knowledgePoints.filter(p => getProgress(p.id).status === 'mastered').length)
-const learning = computed(() => knowledgePoints.filter(p => getProgress(p.id).status === 'learning').length)
-const percentage = computed(() => Math.round(mastered.value / knowledgePoints.length * 100))
+const total = allKnowledge.length
+const mastered = computed(() => allKnowledge.filter(p => getProgress(p.id).status === 'mastered').length)
+const learning = computed(() => allKnowledge.filter(p => getProgress(p.id).status === 'learning').length)
+const percentOf = (count: number, size: number) => size ? Math.round(count / size * 100) : 0
+const percentage = computed(() => percentOf(mastered.value, total))
 const subjectStats = computed(() => subjects.map(subject => {
-  const points = knowledgePoints.filter(p => p.subject === subject.id)
+  const points = allKnowledge.filter(p => p.subject === subject.id)
   const count = points.filter(p => getProgress(p.id).status === 'mastered').length
-  return { ...subject, total: points.length, mastered: count, due: duePoints.value.filter(p => p.subject === subject.id).length, percentage: Math.round(count / points.length * 100) }
+  return { ...subject, total: points.length, mastered: count, due: duePoints.value.filter(p => p.subject === subject.id).length, percentage: percentOf(count, points.length) }
 }))
 const streak = computed(() => {
   const date = new Date(`${today.value}T12:00:00`)
@@ -153,6 +156,6 @@ export function useLearning() {
       catch { storageError.value = '备份已载入，但本地存储写入失败，请保留原始备份。' }
     },
     reset() { data.value = emptyData(); engaged.value = false },
-    pointsForSubject(subject: SubjectId) { return knowledgePoints.filter(p => p.subject === subject) },
+    pointsForSubject(subject: SubjectId) { return allKnowledge.filter(p => p.subject === subject) },
   }
 }

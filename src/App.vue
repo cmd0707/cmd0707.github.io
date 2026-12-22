@@ -4,12 +4,13 @@ import { Search, Flame, ChevronDown, ChevronRight, ArrowUpRight, BookOpen, Bookm
 import KnowledgeGraph from './components/KnowledgeGraph.vue'
 import KnowledgeDrawer from './components/KnowledgeDrawer.vue'
 import FlashcardPanel from './components/FlashcardPanel.vue'
-import { knowledgePoints, subjects } from './data/knowledge'
-import type { KnowledgePoint, SubjectId } from './data/knowledge'
+import { allKnowledge, chaptersBySubject, subjects } from './data'
+import type { CodeExample, KnowledgePoint, SubjectId } from './data/types'
 import { useLearning, statusLabels } from './composables/useLearning'
 
 type Tab = 'overview' | 'cards' | 'mistakes' | 'code'
 type SessionMode = '今日复习' | '随机刷卡' | '错题巩固'
+type CodedPoint = KnowledgePoint & { code: CodeExample }
 const tabs: { id: Tab; label: string; icon: typeof BookOpen }[] = [
   { id: 'overview', label: '首页总览', icon: Network },
   { id: 'cards', label: '刷卡背诵', icon: BookOpen },
@@ -46,20 +47,26 @@ const modalOpen = computed(() => !!selectedPoint.value || backupOpen.value || re
 const searchResults = computed(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase()
   if (!query) return []
-  return knowledgePoints.filter(point => [point.title, point.shortTitle, point.chapter, subjects.find(s => s.id === point.subject)?.name, point.summary, ...point.content, ...point.pitfalls, point.code, getProgress(point.id).note, getProgress(point.id).mistakeNote].join(' ').toLocaleLowerCase().includes(query))
+  return allKnowledge.filter(point => {
+    const { note, mistakeNote } = getProgress(point.id)
+    return [point.title, point.shortTitle, point.chapter, subjectName(point.subject), point.summary, ...(point.principles ?? []), ...point.keyPoints, ...point.pitfalls, ...point.tags, point.code?.content, note, mistakeNote].join(' ').toLocaleLowerCase().includes(query)
+  })
 })
-const navigation = computed(() => subjectStats.value.map(subject => ({ ...subject, chapters: [...new Set(knowledgePoints.filter(p => p.subject === subject.id).map(p => p.chapter))].map(name => ({ name, points: knowledgePoints.filter(p => p.subject === subject.id && p.chapter === name) })) })))
-const filteredPoints = computed(() => knowledgePoints.filter(p => !selectedSubject.value || p.subject === selectedSubject.value))
+const navigation = computed(() => subjectStats.value.map(subject => ({ ...subject, chapters: chaptersBySubject.get(subject.id)! })))
+const filteredPoints = computed(() => allKnowledge.filter(p => !selectedSubject.value || p.subject === selectedSubject.value))
 const mistakes = computed(() => filteredPoints.value.filter(p => getProgress(p.id).mistake))
-const allMistakes = computed(() => knowledgePoints.filter(p => getProgress(p.id).mistake).length)
-const codePoints = computed(() => filteredPoints.value.filter(p => p.code && `${p.title} ${p.code}`.toLocaleLowerCase().includes(codeQuery.value.trim().toLocaleLowerCase())))
+const allMistakes = computed(() => allKnowledge.filter(p => getProgress(p.id).mistake).length)
+const codePoints = computed(() => {
+  const query = codeQuery.value.trim().toLocaleLowerCase()
+  return filteredPoints.value.filter((point): point is CodedPoint => !!point.code && `${point.title} ${point.code.content}`.toLocaleLowerCase().includes(query))
+})
 const codeGroups = computed(() => subjects.map(subject => ({ ...subject, points: codePoints.value.filter(point => point.subject === subject.id) })).filter(subject => subject.points.length))
 const hiddenCodeCount = computed(() => codePoints.value.reduce((total, point) => total + hiddenCount(point), 0))
-function codeBlocks(point: KnowledgePoint) {
-  const lines = point.code!.split('\n')
+function codeBlocks(point: CodedPoint) {
+  const lines = point.code.content.split('\n')
   const blocks: { start: number; end: number; text: string; recall: boolean }[] = []
   let cursor = 1
-  for (const [start, end] of point.recallRanges ?? []) {
+  for (const [start, end] of point.code.recallRanges ?? []) {
     if (cursor < start) blocks.push({ start: cursor, end: start - 1, text: lines.slice(cursor - 1, start - 1).join('\n'), recall: false })
     blocks.push({ start, end, text: lines.slice(start - 1, end).join('\n'), recall: true })
     cursor = end + 1
@@ -68,9 +75,9 @@ function codeBlocks(point: KnowledgePoint) {
   return blocks
 }
 function isHidden(id: string, start: number) { return selfTest.value && !revealedBlocks.value[id]?.includes(start) }
-function hiddenCount(point: KnowledgePoint) { return codeBlocks(point).filter(block => block.recall && isHidden(point.id, block.start)).length }
+function hiddenCount(point: CodedPoint) { return point.code.recallRanges?.filter(([start]) => isHidden(point.id, start)).length ?? 0 }
 function revealBlock(id: string, start: number) { (revealedBlocks.value[id] ??= []).push(start); recordActivity() }
-function revealCode(point: KnowledgePoint) { revealedBlocks.value[point.id] = (point.recallRanges ?? []).map(([start]) => start); recordActivity() }
+function revealCode(point: CodedPoint) { revealedBlocks.value[point.id] = (point.code.recallRanges ?? []).map(([start]) => start); recordActivity() }
 function revealAllCode() { codePoints.value.forEach(revealCode) }
 function saveMistakeNote(id: string) {
   setMistakeNote(id, mistakeDrafts.value[id] ?? getProgress(id).mistakeNote)
@@ -154,13 +161,27 @@ onBeforeUnmount(() => { clearInterval(studyTimer); clearTimeout(toastTimer); doc
   <main class="workspace">
     <div class="page-intro"><div><span class="intro-dot"></span>知识有迹，复习有序<span class="intro-divider">/</span><span>把每一个知识点，连成你的底气。</span></div><span class="local-only"><ShieldCheck :size="13" />数据仅保存在本地</span></div>
     <section class="card overview-card" aria-label="学习概览">
-      <div class="overview-progress"><div class="progress-ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="42" fill="none" stroke="#E8ECEF" stroke-width="8" /><circle cx="50" cy="50" r="42" fill="none" stroke="#0F9D8A" stroke-width="8" stroke-linecap="round" :stroke-dasharray="`${percentage * 2.639} 263.9`" transform="rotate(-90 50 50)" /></svg><div><b>{{ percentage }}<small>%</small></b><span>已掌握</span></div></div><div class="overview-title"><h1>408 计算机核心知识图谱</h1><p>共 <b>{{ knowledgePoints.length }}</b> 个高频核心知识点</p><div class="overview-counts"><span>已掌握 <b class="text-teal">{{ mastered }}</b></span><i></i><span>学习中 <b class="text-amber">{{ learning }}</b></span><i></i><span>没学过 <b>{{ knowledgePoints.length - mastered - learning }}</b></span></div></div></div>
+      <div class="overview-progress"><div class="progress-ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="42" fill="none" stroke="#E8ECEF" stroke-width="8" /><circle cx="50" cy="50" r="42" fill="none" stroke="#0F9D8A" stroke-width="8" stroke-linecap="round" :stroke-dasharray="`${percentage * 2.639} 263.9`" transform="rotate(-90 50 50)" /></svg><div><b>{{ percentage }}<small>%</small></b><span>已掌握</span></div></div><div class="overview-title"><h1>408 计算机核心知识图谱</h1><p>共 <b>{{ allKnowledge.length }}</b> 个高频核心知识点</p><div class="overview-counts"><span>已掌握 <b class="text-teal">{{ mastered }}</b></span><i></i><span>学习中 <b class="text-amber">{{ learning }}</b></span><i></i><span>没学过 <b>{{ allKnowledge.length - mastered - learning }}</b></span></div></div></div>
       <div class="overview-review"><h2>今日待复习 <b>{{ duePoints.length }}</b> 个知识点</h2><p>让主动回忆，成为每天的小习惯。</p><div class="flex gap-2.5"><button class="primary-button" @click="startSession('今日复习')"><BookOpen :size="15" />今日复习 <span class="button-count">{{ duePoints.length }}</span></button><button class="secondary-button" @click="startSession('随机刷卡')"><Sparkles :size="15" />随机刷卡</button></div></div>
       <div class="overview-activity"><div class="today-stat"><span><Clock3 :size="15" />今日学习时长 <b>{{ studyTime }}</b></span><span><CheckCircle2 :size="15" />今日已复习 <b>{{ todayActivity.reviews }} 个知识点</b></span></div><div class="data-actions"><button @click="backupOpen = true"><Download :size="14" />数据备份</button><span></span><button @click="resetOpen = true"><RotateCcw :size="13" />重置</button></div></div>
     </section>
 
     <div class="main-grid">
-      <aside class="card navigation-card"><div class="card-heading"><h2><ListTree :size="17" />知识体系导航</h2><span class="tiny-label">4 科</span></div><div class="navigation-scroll"><div v-for="subject in navigation" :key="subject.id" class="nav-subject" :class="{ dimmed: selectedSubject && selectedSubject !== subject.id }"><button class="nav-subject-title" :aria-expanded="!collapsed.includes(subject.id)" @click="toggleNavigation(subject.id)"><ChevronRight v-if="collapsed.includes(subject.id)" :size="13" /><ChevronDown v-else :size="13" /><component :is="subject.id === 'ds' ? Layers3 : subject.id === 'os' ? Cpu : subject.id === 'cn' ? Network : Database" :size="15" :style="{ color: subject.color }" /><b>{{ subject.name }}</b><span>{{ subject.percentage }}%</span></button><div v-if="!collapsed.includes(subject.id)" class="chapter-tree"><div v-for="chapter in subject.chapters" :key="chapter.name" class="nav-chapter"><button class="chapter-label" :class="{ selected: chapter.points.some(p => p.id === highlightedPoint) }" @click="openDetail(chapter.points[0]!)">{{ chapter.name }}</button><button v-for="point in chapter.points" :key="point.id" class="nav-point" :class="{ selected: highlightedPoint === point.id }" :title="point.title" @click="openDetail(point)"><i class="status-dot" :class="getProgress(point.id).status"></i><span>{{ point.shortTitle }}</span></button></div></div></div></div><div class="navigation-bottom"><span class="status-dot mastered"></span>积少成多，知识终会成树。</div></aside>
+      <aside class="card navigation-card">
+        <div class="card-heading"><h2><ListTree :size="17" />知识体系导航</h2><span class="tiny-label">{{ navigation.length }} 科 · {{ allKnowledge.length }} 点</span></div>
+        <div class="navigation-scroll">
+          <div v-for="subject in navigation" :key="subject.id" class="nav-subject" :class="{ dimmed: selectedSubject && selectedSubject !== subject.id }">
+            <button class="nav-subject-title" :aria-expanded="!collapsed.includes(subject.id)" @click="toggleNavigation(subject.id)"><ChevronRight v-if="collapsed.includes(subject.id)" :size="13" /><ChevronDown v-else :size="13" /><component :is="subject.id === 'ds' ? Layers3 : subject.id === 'os' ? Cpu : subject.id === 'cn' ? Network : Database" :size="15" :style="{ color: subject.color }" /><b>{{ subject.name }}</b><span>{{ subject.percentage }}%</span></button>
+            <div v-if="!collapsed.includes(subject.id)" class="chapter-tree">
+              <div v-for="chapter in subject.chapters" :key="chapter.name" class="nav-chapter">
+                <button class="chapter-label" :class="{ selected: chapter.points.some(p => p.id === highlightedPoint) }" @click="openDetail(chapter.points[0]!)">{{ chapter.name }}</button>
+                <button v-for="point in chapter.points" :key="point.id" class="nav-point" :class="{ selected: highlightedPoint === point.id }" :title="point.title" @click="openDetail(point)"><i class="status-dot" :class="getProgress(point.id).status"></i><span>{{ point.shortTitle ?? point.title }}</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="navigation-bottom"><span class="status-dot mastered"></span>积少成多，知识终会成树。</div>
+      </aside>
 
       <div class="center-column">
         <KnowledgeGraph v-if="activeTab === 'overview'" :filter="selectedSubject" @select="openDetail" @filter="selectedSubject = $event" />
@@ -186,20 +207,20 @@ onBeforeUnmount(() => { clearInterval(studyTimer); clearTimeout(toastTimer); doc
           <div class="card-heading"><h2><Code2 :size="18" />核心代码记忆</h2><span class="subtle-chip">{{ codePoints.length }} 段精简代码</span></div>
           <div class="collection-intro"><h3>不止看懂，还要能写出来。</h3><p>从算法到系统，主动回忆每一块核心逻辑。</p></div>
           <div class="module-controls"><label class="subject-select"><Filter :size="14" />科目<select v-model="selectedSubject" aria-label="代码复盘科目筛选"><option :value="null">全部科目</option><option v-for="subject in subjects" :key="subject.id" :value="subject.id">{{ subject.name }}</option></select></label><button class="memory-switch" role="switch" :aria-checked="selfTest" @click="selfTest = !selfTest"><i :class="{ enabled: selfTest }"></i>记忆自测模式</button></div>
-          <div v-if="selfTest" class="self-test-notice"><span>核心逻辑已遮罩，先回忆，再点击逐块揭晓。</span><button class="text-button" :disabled="!hiddenCodeCount" @click="revealAllCode">一键揭晓全部</button></div>
+          <div v-if="selfTest" class="self-test-notice"><span>遮罩已标注的核心逻辑，先回忆，再点击逐块揭晓。</span><button class="text-button" :disabled="!hiddenCodeCount" @click="revealAllCode">一键揭晓全部</button></div>
           <div class="code-toolbar"><label><Search :size="15" /><input v-model="codeQuery" aria-label="筛选核心代码" placeholder="查找算法、函数或知识点…" /></label></div>
           <div class="code-list">
             <section v-for="group in codeGroups" :key="group.id" class="code-subject-group">
               <h3 class="code-group-title"><span :style="{ color: group.color }">{{ group.icon }}</span>{{ group.name }}<small>{{ group.points.length }} 段</small></h3>
               <article v-for="point in group.points" :key="point.id" class="code-item">
-                <button class="code-item-header" :aria-expanded="expandedCode === point.id" @click="expandedCode = expandedCode === point.id ? null : point.id"><span class="code-icon"><Code2 :size="18" /></span><span><h4>{{ point.title }}</h4><small>{{ subjectName(point.subject) }} · {{ point.language }}</small></span><ChevronDown v-if="expandedCode === point.id" :size="17" /><ChevronRight v-else :size="17" /></button>
+                <button class="code-item-header" :aria-expanded="expandedCode === point.id" @click="expandedCode = expandedCode === point.id ? null : point.id"><span class="code-icon"><Code2 :size="18" /></span><span><h4>{{ point.title }}</h4><small>{{ subjectName(point.subject) }} · {{ point.code.language }}</small></span><ChevronDown v-if="expandedCode === point.id" :size="17" /><ChevronRight v-else :size="17" /></button>
                 <div v-if="expandedCode === point.id" class="code-item-body">
                   <p>{{ point.summary }}</p>
-                  <div v-if="selfTest" class="code-recall-actions"><span aria-live="polite">{{ hiddenCount(point) ? `还有 ${hiddenCount(point)} 块待回忆` : '本段答案已全部揭晓' }}</span><button class="text-button" :disabled="!hiddenCount(point)" @click="revealCode(point)">揭晓本段答案</button></div>
-                  <div v-if="selfTest" class="code-block recall-code" :aria-label="`${point.title}代码自测`">
-                    <template v-for="block in codeBlocks(point)" :key="block.start"><button v-if="block.recall && isHidden(point.id, block.start)" class="code-mask" :aria-label="`揭晓${point.shortTitle}第 ${block.start} 至 ${block.end} 行`" @click="revealBlock(point.id, block.start)"><span>核心逻辑 · 第 {{ block.start }}–{{ block.end }} 行</span><b>点击揭晓</b></button><pre v-else><code>{{ block.text }}</code></pre></template>
+                  <div v-if="selfTest && point.code.recallRanges?.length" class="code-recall-actions"><span aria-live="polite">{{ hiddenCount(point) ? `还有 ${hiddenCount(point)} 块待回忆` : '本段答案已全部揭晓' }}</span><button class="text-button" :disabled="!hiddenCount(point)" @click="revealCode(point)">揭晓本段答案</button></div>
+                  <div v-if="selfTest && point.code.recallRanges?.length" class="code-block recall-code" :aria-label="`${point.title}代码自测`">
+                    <template v-for="block in codeBlocks(point)" :key="block.start"><button v-if="block.recall && isHidden(point.id, block.start)" class="code-mask" :aria-label="`揭晓${point.shortTitle ?? point.title}第 ${block.start} 至 ${block.end} 行`" @click="revealBlock(point.id, block.start)"><span>核心逻辑 · 第 {{ block.start }}–{{ block.end }} 行</span><b>点击揭晓</b></button><pre v-else><code>{{ block.text }}</code></pre></template>
                   </div>
-                  <pre v-else class="code-block"><code>{{ point.code }}</code></pre>
+                  <pre v-else class="code-block"><code>{{ point.code.content }}</code></pre>
                   <button class="text-button" @click="openDetail(point)">查看原理与易错点<ArrowUpRight :size="14" /></button>
                 </div>
               </article>
