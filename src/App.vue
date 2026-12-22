@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Search, ChevronDown, ChevronRight, ArrowUpRight, Bookmark, Code2, Download, Upload, RotateCcw, X, Check, ShieldCheck, Database, Filter, FileJson, AlertTriangle, Sun, Moon, Github, Settings2, Menu, Command } from 'lucide-vue-next'
 import KnowledgeGraph from './components/KnowledgeGraph.vue'
 import KnowledgeDrawer from './components/KnowledgeDrawer.vue'
@@ -9,14 +9,20 @@ import FlashcardPanel from './components/FlashcardPanel.vue'
 import { allKnowledge, subjects } from './data'
 import type { CodeExample, KnowledgePoint, SubjectId } from './data/types'
 import { useLearning, statusLabels } from './composables/useLearning'
+import { useWorkbook } from './composables/useWorkbook'
 
-type Tab = 'overview' | 'library' | 'graph' | 'cards' | 'code' | 'mistakes'
+const WorkbookPanel = defineAsyncComponent(() => import('./components/WorkbookPanel.vue'))
+const WorkbookMistakes = defineAsyncComponent(() => import('./components/WorkbookMistakes.vue'))
+const workbook = useWorkbook()
+const mistakeView = ref<'knowledge' | 'workbook'>('knowledge')
+const workbookResume = ref(false)
+type Tab = 'overview' | 'library' | 'graph' | 'cards' | 'workbook' | 'code' | 'mistakes'
 type SessionMode = '今日复习' | '随机刷卡' | '错题巩固'
 type CodedPoint = KnowledgePoint & { code: CodeExample }
 const tabs: { id: Tab; label: string }[] = [
   { id: 'overview', label: '总览' }, { id: 'library', label: '知识库' },
   { id: 'graph', label: '知识图谱' }, { id: 'cards', label: '刷卡背诵' },
-  { id: 'code', label: '代码复盘' }, { id: 'mistakes', label: '错题本' },
+  { id: 'workbook', label: '习题册' }, { id: 'code', label: '代码复盘' }, { id: 'mistakes', label: '错题本' },
 ]
 const { data, storageError, mastered, duePoints, getProgress, setMistakeNote, toggleMistake, recordActivity, exportBackup, importBackup, reset, tick } = useLearning()
 const activeTab = ref<Tab>('overview')
@@ -49,6 +55,7 @@ const revealedBlocks = ref<Record<string, number[]>>({})
 const mistakeDrafts = ref<Record<string, string>>({})
 let toastTimer: ReturnType<typeof setTimeout>
 let studyTimer: ReturnType<typeof setInterval>
+let workbookTimer: ReturnType<typeof setInterval>
 let restoreFocus: HTMLElement | null = null
 const dialogKind = computed(() => selectedPoint.value ? 'detail' : backupOpen.value ? 'backup' : resetOpen.value ? 'reset' : searchOpen.value ? 'search' : '')
 const modalOpen = computed(() => !!dialogKind.value)
@@ -64,6 +71,7 @@ const searchResults = computed(() => {
 const filteredPoints = computed(() => allKnowledge.filter(point => !selectedSubject.value || point.subject === selectedSubject.value))
 const mistakes = computed(() => filteredPoints.value.filter(point => getProgress(point.id).mistake))
 const allMistakes = computed(() => allKnowledge.filter(point => getProgress(point.id).mistake).length)
+const navMistakes = computed(() => allMistakes.value + workbook.mistakeQuestions.value.length)
 const codePoints = computed(() => {
   const query = codeQuery.value.trim().toLocaleLowerCase()
   return filteredPoints.value.filter((point): point is CodedPoint => !!point.code && `${point.title} ${point.code.content}`.toLocaleLowerCase().includes(query))
@@ -112,8 +120,13 @@ function changeTab(tab: Tab) {
   librarySidebarOpen.value = false
   mobileNavOpen.value = false
   settingsOpen.value = false
+  workbookResume.value = false
   window.scrollTo({ top: 0 })
   if (tab === 'cards') startSession('随机刷卡')
+}
+function openWorkbookPractice() {
+  changeTab('workbook')
+  workbookResume.value = true
 }
 function shuffled(points: KnowledgePoint[]) {
   const result = [...points]
@@ -227,10 +240,11 @@ watch(selfTest, () => { revealedBlocks.value = {} })
 onMounted(() => {
   document.addEventListener('keydown', onKeydown); document.addEventListener('click', onOutsideClick)
   studyTimer = setInterval(tick, 15000)
+  workbookTimer = setInterval(workbook.tick, 1000)
   if (storageError.value) notify(storageError.value)
 })
 onBeforeUnmount(() => {
-  clearInterval(studyTimer); clearTimeout(toastTimer)
+  clearInterval(studyTimer); clearInterval(workbookTimer); clearTimeout(toastTimer)
   document.removeEventListener('keydown', onKeydown); document.removeEventListener('click', onOutsideClick)
   document.body.style.overflow = ''
 })
@@ -241,7 +255,7 @@ onBeforeUnmount(() => {
     <header class="site-header">
       <div class="header-inner">
         <button class="brand" aria-label="408 知识库首页" @click="changeTab('overview')"><svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="m16 3 12 7v13l-12 7L4 23V10L16 3Z" /><path d="m4 10 12 7 12-7M16 17v13M10 7l12 7v12" /></svg><span>408 知识库<small>CMD0707 · 408 LAB</small></span></button>
-        <nav class="main-nav" :class="{ open: mobileNavOpen }" aria-label="主导航"><button v-for="tab in tabs" :key="tab.id" :class="{ active: activeTab === tab.id }" :aria-current="activeTab === tab.id ? 'page' : undefined" @click="changeTab(tab.id)">{{ tab.label }}<span v-if="tab.id === 'mistakes' && allMistakes" class="nav-count">{{ allMistakes }}</span></button></nav>
+        <nav class="main-nav" :class="{ open: mobileNavOpen }" aria-label="主导航"><button v-for="tab in tabs" :key="tab.id" :class="{ active: activeTab === tab.id }" :aria-current="activeTab === tab.id ? 'page' : undefined" @click="changeTab(tab.id)">{{ tab.label }}<span v-if="tab.id === 'mistakes' && navMistakes" class="nav-count">{{ navMistakes }}</span></button></nav>
         <div class="header-right">
           <button class="search-trigger" aria-label="打开全局搜索" aria-haspopup="dialog" @click="smartSearch"><Search :size="15" /><span>搜索…</span><kbd>Ctrl K</kbd></button>
           <button class="icon-button theme-toggle" :aria-label="dark ? '切换到亮色模式' : '切换到深色模式'" :title="dark ? '切换到亮色模式' : '切换到深色模式'" @click="dark = !dark"><Sun v-if="dark" :size="17" /><Moon v-else :size="17" /></button>
@@ -256,10 +270,14 @@ onBeforeUnmount(() => {
       <OverviewDashboard v-if="activeTab === 'overview'" @library="enterLibrary" @detail="openDetail" @review="overviewSession('今日复习')" @shuffle="overviewSession('随机刷卡')" @navigate="changeTab" />
       <KnowledgeLibrary v-else-if="activeTab === 'library'" v-model:sidebar-open="librarySidebarOpen" :point="libraryPoint" @select="openLibrary" />
       <KnowledgeGraph v-else-if="activeTab === 'graph'" :filter="graphSubject" @select="openDetail" @filter="graphSubject = $event" />
+      <WorkbookPanel v-else-if="activeTab === 'workbook'" :blocked="modalOpen" :resume-on-open="workbookResume" @detail="openDetail" />
       <div v-else class="learning-workspace">
         <div class="module-page-heading"><p class="eyebrow">{{ activeTab === 'cards' ? 'ACTIVE RECALL' : activeTab === 'code' ? 'CODE WORKSPACE' : 'LEARNING INSIGHTS' }}</p><h1>{{ activeTab === 'cards' ? '刷卡背诵' : activeTab === 'code' ? '代码复盘' : '错题本' }}</h1><p>{{ activeTab === 'cards' ? '先回忆，再核对。每一次练习，都在建立更牢固的记忆。' : activeTab === 'code' ? '不止看懂，还要能写出来。专注回忆每一块核心逻辑。' : '留下错因，理清混淆。把薄弱的地方，变成确定的得分点。' }}</p></div>
         <FlashcardPanel v-if="activeTab === 'cards'" :points="sessionPoints" :session="session" :mode="sessionMode" :subject-filter="selectedSubject" :blocked="modalOpen" @filter="selectedSubject = $event" @mode="startSession" @home="changeTab('overview')" @detail="openDetail" @shuffle="startSession('随机刷卡')" />
         <section v-else-if="activeTab === 'mistakes'" class="card collection-panel">
+          <div class="module-controls"><div class="session-modes" role="group" aria-label="错题类型"><button :aria-pressed="mistakeView === 'knowledge'" @click="mistakeView = 'knowledge'">知识点错题</button><button :aria-pressed="mistakeView === 'workbook'" @click="mistakeView = 'workbook'">习题错题</button></div></div>
+          <WorkbookMistakes v-if="mistakeView === 'workbook'" @practice="openWorkbookPractice" />
+          <template v-else>
           <div class="card-heading"><h2><Bookmark :size="17" />我的错题<span class="heading-count">{{ mistakes.length }}</span></h2><button class="text-button" :disabled="!mistakes.length" @click="startSession('错题巩固')">集中巩固<ArrowUpRight :size="15" /></button></div>
           <div class="module-controls"><label class="subject-select"><Filter :size="14" />科目<select v-model="selectedSubject" aria-label="错题本科目筛选"><option :value="null">全部科目</option><option v-for="subject in subjects" :key="subject.id" :value="subject.id">{{ subject.name }}</option></select></label><span class="tiny-label">共 <b>{{ mistakes.length }}</b> 个易错知识点</span></div>
           <div v-if="mistakes.length" class="point-list">
@@ -270,6 +288,7 @@ onBeforeUnmount(() => {
             </article>
           </div>
           <div v-else class="empty-state"><Bookmark :size="30" /><h3>{{ selectedSubject ? '这门科目暂无错题' : '错题本还是空的' }}</h3><p>在知识库中收藏易错点，或在刷卡时选择「有点模糊」。</p><button v-if="selectedSubject" class="secondary-button" @click="selectedSubject = null">查看全部科目</button><button v-else class="secondary-button" @click="changeTab('library')">去知识库看看<ArrowUpRight :size="14" /></button></div>
+          </template>
         </section>
         <section v-else class="card collection-panel">
           <div class="card-heading"><h2><Code2 :size="17" />核心代码记忆</h2><span class="subtle-chip"><b>{{ codePoints.length }}</b> 段精简代码</span></div>
@@ -297,8 +316,8 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <Transition name="modal"><div v-if="searchOpen" class="modal-backdrop command-backdrop" @click.self="searchOpen = false"><section class="command-dialog" role="dialog" aria-modal="true" aria-labelledby="command-title"><div class="command-input-row"><Search :size="19" /><h2 id="command-title" class="visually-hidden">搜索知识与笔记</h2><input ref="searchInput" v-model="searchQuery" role="combobox" aria-label="全局搜索知识点" aria-expanded="true" aria-controls="command-results" :aria-activedescendant="searchResults.length ? `search-result-${searchIndex}` : undefined" placeholder="搜索知识点、算法、笔记…" autocomplete="off" @keydown="searchKeydown" /><button class="icon-button" aria-label="关闭全局搜索" @click="searchOpen = false"><X :size="18" /></button></div><div class="command-result-heading" aria-live="polite">{{ searchQuery.trim() ? `找到 ${searchResults.length} 个相关知识点` : '推荐阅读' }}</div><div id="command-results" class="command-results" role="listbox" aria-label="全局搜索结果"><button v-for="(point, index) in searchResults" :id="`search-result-${index}`" :key="point.id" role="option" :aria-selected="index === searchIndex" :data-subject="point.subject" @mousemove="searchIndex = index" @click="openLibrary(point)"><span class="subject-dot"></span><span><b>{{ point.title }}</b><small>{{ subjectName(point.subject) }} / {{ point.chapter }}</small></span><ArrowUpRight :size="15" /></button><div v-if="!searchResults.length" class="search-empty">{{ searchQuery.trim() ? '没有找到结果，试试“TCP”或“二叉树”。' : '全部知识点已掌握，可以搜索任意考点继续复习。' }}</div></div><footer class="command-footer"><span><kbd>↑</kbd><kbd>↓</kbd>选择 <kbd>↵</kbd>阅读</span><span><Command :size="12" />搜索知识与本地笔记</span></footer></section></div></Transition>
     <Transition name="drawer"><KnowledgeDrawer v-if="selectedPoint" :point="selectedPoint" @close="selectedPoint = null" @library="openLibrary" /></Transition>
-    <Transition name="modal"><div v-if="backupOpen" class="modal-backdrop" @click.self="backupOpen = false"><section class="backup-modal" role="dialog" aria-modal="true" aria-labelledby="backup-title" tabindex="-1"><button class="modal-close icon-button" aria-label="关闭数据备份" @click="backupOpen = false"><X :size="20" /></button><span class="modal-symbol"><Database :size="25" /></span><h2 id="backup-title">保存你的学习轨迹</h2><p>学习状态、错题、个人笔记与学习记录，<br />一份 JSON 备份，随时带走。</p><div class="backup-summary"><span><b>{{ mastered }}</b>已掌握</span><span><b>{{ allMistakes }}</b>错题标记</span><span><b>{{ Object.values(data.points).filter(point => point.note).length }}</b>个人笔记</span></div><button class="secondary-button full-width" @click="exportBackup(); notify('备份文件已导出，请妥善保存。')"><Download :size="16" />先导出当前备份</button><div class="backup-divider"><span>从备份恢复</span></div><input ref="fileInput" type="file" accept=".json,application/json" class="visually-hidden" aria-label="选择 JSON 备份" @change="chooseFile" /><button class="import-picker" @click="fileInput?.click()"><FileJson :size="22" /><span>{{ importFile ? importFile.name : '选择本站导出的 JSON 文件' }}<small>本地读取，不会上传到服务器 · 最大 2 MB</small></span><Upload :size="17" /></button><div v-if="importFile" class="import-confirm"><p><AlertTriangle :size="14" />导入将替换当前记录，建议先导出备份。</p><button class="primary-button full-width" @click="confirmImport">确认替换并导入</button></div><p v-if="importError" class="form-error" role="alert">{{ importError }}</p><p class="backup-privacy"><ShieldCheck :size="13" />所有操作都在浏览器本地完成</p></section></div></Transition>
-    <Transition name="modal"><div v-if="resetOpen" class="modal-backdrop" @click.self="resetOpen = false"><section class="backup-modal reset-modal" role="dialog" aria-modal="true" aria-labelledby="reset-title" tabindex="-1"><button class="modal-close icon-button" aria-label="关闭重置确认" @click="resetOpen = false"><X :size="20" /></button><span class="modal-symbol warning"><RotateCcw :size="25" /></span><h2 id="reset-title">确定重置所有学习记录？</h2><p>这会清除本站的学习状态、错题、笔记与连续学习记录，不影响浏览器中的其他数据。</p><p class="reset-warning">此操作无法撤销。建议先导出 JSON 备份。</p><button class="secondary-button full-width" @click="exportBackup(); notify('备份已导出。')"><Download :size="16" />先导出备份</button><div class="flex gap-3 mt-3"><button class="secondary-button flex-1" @click="resetOpen = false">保留记录</button><button class="danger-button flex-1" @click="confirmReset">确认重置</button></div></section></div></Transition>
+    <Transition name="modal"><div v-if="backupOpen" class="modal-backdrop" @click.self="backupOpen = false"><section class="backup-modal" role="dialog" aria-modal="true" aria-labelledby="backup-title" tabindex="-1"><button class="modal-close icon-button" aria-label="关闭数据备份" @click="backupOpen = false"><X :size="20" /></button><span class="modal-symbol"><Database :size="25" /></span><h2 id="backup-title">保存你的学习轨迹</h2><p>学习状态、错题、个人笔记与学习记录，<br />一份 JSON 备份，随时带走。</p><div class="backup-summary"><span><b>{{ mastered }}</b>已掌握</span><span><b>{{ allMistakes }}</b>错题标记</span><span><b>{{ Object.values(data.points).filter(point => point.note).length }}</b>个人笔记</span></div><button class="secondary-button full-width" @click="exportBackup(); notify('备份文件已导出，请妥善保存。')"><Download :size="16" />先导出当前备份</button><div class="backup-divider"><span>从备份恢复</span></div><input ref="fileInput" type="file" accept=".json,application/json" class="visually-hidden" aria-label="选择 JSON 备份" @change="chooseFile" /><button class="import-picker" @click="fileInput?.click()"><FileJson :size="22" /><span>{{ importFile ? importFile.name : '选择本站导出的 JSON 文件' }}<small>本地读取，不会上传到服务器 · 最大 2 MB</small></span><Upload :size="17" /></button><div v-if="importFile" class="import-confirm"><p><AlertTriangle :size="14" />导入将替换当前记录，建议先导出备份。</p><button class="primary-button full-width" @click="confirmImport">确认替换并导入</button></div><p v-if="importError" class="form-error" role="alert">{{ importError }}</p><p class="backup-privacy"><ShieldCheck :size="13" />此备份仅含知识点记录，习题册记录独立保存</p></section></div></Transition>
+    <Transition name="modal"><div v-if="resetOpen" class="modal-backdrop" @click.self="resetOpen = false"><section class="backup-modal reset-modal" role="dialog" aria-modal="true" aria-labelledby="reset-title" tabindex="-1"><button class="modal-close icon-button" aria-label="关闭重置确认" @click="resetOpen = false"><X :size="20" /></button><span class="modal-symbol warning"><RotateCcw :size="25" /></span><h2 id="reset-title">确定重置知识点学习记录？</h2><p>这会清除知识点状态、知识点错题、笔记与连续学习记录，不影响习题册记录或浏览器中的其他数据。</p><p class="reset-warning">此操作无法撤销。建议先导出 JSON 备份。</p><button class="secondary-button full-width" @click="exportBackup(); notify('备份已导出。')"><Download :size="16" />先导出备份</button><div class="flex gap-3 mt-3"><button class="secondary-button flex-1" @click="resetOpen = false">保留记录</button><button class="danger-button flex-1" @click="confirmReset">确认重置</button></div></section></div></Transition>
     <Transition name="toast"><div v-if="toast" class="toast-message" role="status"><Check :size="17" />{{ toast }}</div></Transition>
   </Teleport>
 </template>
